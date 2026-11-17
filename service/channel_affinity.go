@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"hash/fnv"
 	"maps"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
+	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
@@ -18,7 +19,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/hot"
-	"github.com/tidwall/gjson"
 )
 
 const (
@@ -27,6 +27,7 @@ const (
 	ginKeyChannelAffinityMeta             = "channel_affinity_meta"
 	ginKeyChannelAffinityLogInfo          = "channel_affinity_log_info"
 	ginKeyChannelAffinitySkipRetry        = "channel_affinity_skip_retry_on_failure"
+	ginKeyChannelAffinityRetryOffset      = "channel_affinity_retry_offset"
 	ginKeyChannelAffinityTransientRetries = "channel_affinity_transient_retries"
 
 	// MaxAffinityTransientRetries is the number of times a transient (network-level)
@@ -306,16 +307,16 @@ func extractChannelAffinityValue(c *gin.Context, src operation_setting.ChannelAf
 		if err != nil {
 			return ""
 		}
-		body, err := storage.Bytes()
-		if err != nil || len(body) == 0 {
+		values, err := common.ReadBodyJSONFields(storage, src.Path)
+		if err != nil {
 			return ""
 		}
-		res := gjson.GetBytes(body, src.Path)
+		res := values[0]
 		if !res.Exists() {
 			return ""
 		}
 		switch res.Type {
-		case gjson.String, gjson.Number, gjson.True, gjson.False:
+		case ojson.String, ojson.Number, ojson.True, ojson.False:
 			return strings.TrimSpace(res.String())
 		default:
 			return strings.TrimSpace(res.Raw)
@@ -675,6 +676,8 @@ func MarkChannelAffinityUsed(c *gin.Context, selectedGroup string, channelID int
 		return
 	}
 	c.Set(ginKeyChannelAffinitySkipRetry, meta.SkipRetry)
+	// Affinity consumes an attempt, but does not visit a normal priority tier.
+	c.Set(ginKeyChannelAffinityRetryOffset, 1)
 	info := map[string]any{
 		"reason":         meta.RuleName,
 		"rule_name":      meta.RuleName,

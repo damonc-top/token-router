@@ -63,7 +63,9 @@ func UsingLogDatabase(databaseType DatabaseType) bool {
 //     front, so writers serialize through the busy timeout instead of dying on
 //     a stale snapshot. Autocommit SELECTs stay concurrent because WAL keeps
 //     readers unlocked.
-const sqliteConnectionPragmas = "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+//
+// sqliteConcurrencyParams are the DSN parameters SQLitePath explains above.
+const sqliteConcurrencyParams = "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
 
 // Message-log SQLite pragmas: still WAL for concurrency, but NORMAL sync and
 // memory temp store cut fsync/write amplification on large BLOB inserts.
@@ -80,8 +82,14 @@ func sqliteDSNWithPragmas(path, pragmas string) string {
 	return path + separator + pragmas
 }
 
+// sqliteDSN turns a SQLITE_PATH value into a DSN. A bare path gets the
+// default concurrency parameters; a value with its own query string is used
+// as given.
 func sqliteDSN(path string) string {
-	return sqliteDSNWithPragmas(path, sqliteConnectionPragmas)
+	if strings.Contains(path, "?") {
+		return path
+	}
+	return path + "?" + sqliteConcurrencyParams
 }
 
 func msgLogSQLiteDSN(path string) string {

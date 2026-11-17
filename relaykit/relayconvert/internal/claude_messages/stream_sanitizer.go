@@ -1,9 +1,9 @@
 package claudemessages
 
 import (
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/tidwall/sjson"
 )
 
 // ClaudeStreamSanitizer repairs Anthropic-incompatible Claude SSE sequences
@@ -262,7 +262,7 @@ func remapClaudeStreamIndex(event *dto.ClaudeResponse, data string, index int) C
 	if event.GetIndex() == index {
 		return ClaudeSanitizedEvent{Response: cloned, Data: data}
 	}
-	patched, err := sjson.Set(data, "index", index)
+	patched, err := ojson.Set(data, "index", index)
 	if err != nil {
 		body, mErr := kitutil.Marshal(cloned)
 		if mErr != nil {
