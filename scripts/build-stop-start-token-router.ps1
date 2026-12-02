@@ -49,13 +49,22 @@ function Invoke-ExternalCommand {
 }
 
 function Get-ManagedProcesses {
-    param([Parameter(Mandatory = $true)][string]$FilePath)
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$CommandLineContains
+    )
 
     $resolvedPath = [System.IO.Path]::GetFullPath($FilePath)
     $name = [System.IO.Path]::GetFileName($resolvedPath).Replace("'", "''")
     return @(
         Get-CimInstance -ClassName Win32_Process -Filter "Name='$name'" |
             Where-Object {
+                if (-not [string]::IsNullOrWhiteSpace($CommandLineContains)) {
+                    if ([string]::IsNullOrWhiteSpace($_.CommandLine) -or
+                        $_.CommandLine.IndexOf($CommandLineContains, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                        return $false
+                    }
+                }
                 if (-not [string]::IsNullOrWhiteSpace($_.ExecutablePath)) {
                     return [string]::Equals(
                         [System.IO.Path]::GetFullPath($_.ExecutablePath),
@@ -72,9 +81,12 @@ function Get-ManagedProcesses {
 }
 
 function Stop-ManagedProcess {
-    param([Parameter(Mandatory = $true)][string]$FilePath)
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$CommandLineContains
+    )
 
-    $processes = @(Get-ManagedProcesses -FilePath $FilePath)
+    $processes = @(Get-ManagedProcesses -FilePath $FilePath -CommandLineContains $CommandLineContains)
     foreach ($process in $processes) {
         $runningProcess = Get-Process -Id ([int]$process.ProcessId) -ErrorAction SilentlyContinue
         if ($null -ne $runningProcess) {
@@ -83,10 +95,10 @@ function Stop-ManagedProcess {
     }
 
     $deadline = (Get-Date).AddSeconds(30)
-    $remainingProcesses = @(Get-ManagedProcesses -FilePath $FilePath)
+    $remainingProcesses = @(Get-ManagedProcesses -FilePath $FilePath -CommandLineContains $CommandLineContains)
     while ($remainingProcesses.Count -gt 0 -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 250
-        $remainingProcesses = @(Get-ManagedProcesses -FilePath $FilePath)
+        $remainingProcesses = @(Get-ManagedProcesses -FilePath $FilePath -CommandLineContains $CommandLineContains)
     }
     if ($remainingProcesses.Count -gt 0) {
         throw "Timed out stopping $FilePath."
@@ -294,7 +306,7 @@ try {
     Invoke-ExternalCommand -FilePath $powerShellPath `
         -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchdogStop, '-Workspace', $workspace) `
         -Description 'Watchdog stop' -WorkingDirectory $workspace
-    Stop-ManagedProcess -FilePath $cloudflaredPath
+    Stop-ManagedProcess -FilePath $cloudflaredPath -CommandLineContains $tunnelConfig
     Stop-ManagedProcess -FilePath $apiPath
 
     try {
