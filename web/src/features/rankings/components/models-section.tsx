@@ -27,6 +27,7 @@ import { VCHART_OPTION } from '@/lib/vchart'
 import { formatTokens } from '../lib/format'
 import type { ModelHistorySeries, ModelRanking, RankingPeriod } from '../types'
 import { ModelLeaderboard } from './model-leaderboard'
+import { TokenTotal } from './token-total'
 
 const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
   today: 'Hourly token usage by model across the last 24 hours',
@@ -72,10 +73,19 @@ export function ModelsSection(props: ModelsSectionProps) {
     })
   }, [props.history])
 
-  const totalTokens = useMemo(
-    () => props.rows.reduce((s, r) => s + r.total_tokens, 0),
-    [props.rows]
-  )
+  const tokenTotals = useMemo(() => {
+    let total = 0
+    let cached = 0
+    let uncached = 0
+    for (const row of props.rows) {
+      const rowCached = row.cached_tokens ?? 0
+      total += row.total_tokens
+      cached += rowCached
+      uncached +=
+        row.uncached_tokens ?? Math.max(row.total_tokens - rowCached, 0)
+    }
+    return { total, cached, uncached }
+  }, [props.rows])
 
   const spec = useMemo(() => {
     if (orderedPoints.length === 0) return null
@@ -178,7 +188,11 @@ export function ModelsSection(props: ModelsSectionProps) {
         </div>
         <div className='shrink-0 text-right'>
           <div className='text-foreground font-mono text-2xl font-semibold tabular-nums'>
-            {formatTokens(totalTokens)}
+            <TokenTotal
+              total={tokenTotals.total}
+              cached={tokenTotals.cached}
+              uncached={tokenTotals.uncached}
+            />
           </div>
           <div className='text-muted-foreground/80 text-[10px] font-medium tracking-widest uppercase'>
             {t('tokens')}

@@ -27,6 +27,7 @@ import { VCHART_OPTION } from '@/lib/vchart'
 import { formatShare, formatTokens } from '../lib/format'
 import type { RankingPeriod, VendorRanking, VendorShareSeries } from '../types'
 import { VendorLink } from './entity-links'
+import { TokenTotal } from './token-total'
 
 const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
   today: 'Token share by model author across the last 24 hours',
@@ -297,7 +298,11 @@ function VendorList(props: {
           </VendorLink>
           <div className='shrink-0 text-right'>
             <div className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-              {formatTokens(vendor.total_tokens)}
+              <TokenTotal
+                total={vendor.total_tokens}
+                cached={vendor.cached_tokens}
+                uncached={vendor.uncached_tokens}
+              />
             </div>
             <div className='text-muted-foreground/80 font-mono text-[11px] tabular-nums'>
               {formatShare(vendor.share)}

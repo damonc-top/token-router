@@ -80,7 +80,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			model.DB, model.LOG_DB = db, logDB
 			common.SetDatabaseTypes(dialect.name, dialect.name)
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.QuotaData{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			versionQuery := "select version()"
 			if dialect.name == common.DatabaseTypeSQLite {
@@ -1704,4 +1704,85 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
+}
+
+// The dashboard total (cached + uncached) written at settlement follows the
+// upstream usage semantics, while token_used keeps its original meaning.
+func TestPostTextConsumeQuotaRecordsTotalTokens(t *testing.T) {
+	truncate(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.QuotaData{}))
+	previousDataExport := common.DataExportEnabled
+	common.DataExportEnabled = true
+	t.Cleanup(func() { common.DataExportEnabled = previousDataExport })
+	gin.SetMode(gin.TestMode)
+
+	const userID, channelID = 70, 70
+	seedUser(t, userID, 10_000_000)
+	seedChannel(t, channelID)
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.QuotaData{}).Error)
+	})
+
+	for _, tc := range []struct {
+		name          string
+		modelName     string
+		usage         *dto.Usage
+		wantTotal     int64
+		wantTokenUsed int
+	}{
+		{
+			name:      "anthropic semantic adds cache read and write",
+			modelName: "total-tokens-anthropic",
+			usage: &dto.Usage{
+				PromptTokens:     100,
+				CompletionTokens: 20,
+				UsageSemantic:    dto.BillingUsageSemanticAnthropic,
+				PromptTokensDetails: dto.InputTokenDetails{
+					CachedTokens:         30,
+					CachedCreationTokens: 50,
+				},
+			},
+			wantTotal:     200,
+			wantTokenUsed: 120,
+		},
+		{
+			name:      "openai semantic prompt already includes cached tokens",
+			modelName: "total-tokens-openai",
+			usage: &dto.Usage{
+				PromptTokens:     200,
+				CompletionTokens: 20,
+				PromptTokensDetails: dto.InputTokenDetails{
+					CachedTokens: 30,
+				},
+			},
+			wantTotal:     220,
+			wantTokenUsed: 220,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				UserId:          userID,
+				OriginModelName: tc.modelName,
+				UsingGroup:      "default",
+				StartTime:       time.Now(),
+				RelayFormat:     types.RelayFormatOpenAI,
+				ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: channelID},
+				PriceData: hosttypes.PriceData{
+					ModelRatio:      1,
+					CompletionRatio: 1,
+					GroupRatioInfo:  hosttypes.GroupRatioInfo{GroupRatio: 1},
+				},
+			}
+
+			PostTextConsumeQuota(ctx, info, tc.usage, nil)
+			model.SaveQuotaDataCache()
+
+			var row model.QuotaData
+			require.NoError(t, model.DB.Where("user_id = ? AND model_name = ?", userID, tc.modelName).Take(&row).Error)
+			assert.Equal(t, tc.wantTotal, row.TotalTokens)
+			assert.Equal(t, tc.wantTokenUsed, row.TokenUsed)
+		})
+	}
 }

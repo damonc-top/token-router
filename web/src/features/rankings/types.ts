@@ -46,8 +46,12 @@ export type ModelRanking = {
   vendor: string
   vendor_icon?: string
   category: RankingCategoryId
-  /** Total tokens routed through this model in the period. */
+  /** Total tokens routed through this model in the period (cached + uncached). */
   total_tokens: number
+  /** Cached input tokens included in `total_tokens`; absent in older responses. */
+  cached_tokens?: number
+  /** `total_tokens - cached_tokens`; absent in older responses. */
+  uncached_tokens?: number
   /** Share of all tokens served (0..1). */
   share: number
   /** Period-over-period change in token volume (%). */
@@ -58,7 +62,12 @@ export type VendorRanking = {
   rank: number
   vendor: string
   vendor_icon?: string
+  /** Total tokens served by this vendor in the period (cached + uncached). */
   total_tokens: number
+  /** Cached input tokens included in `total_tokens`; absent in older responses. */
+  cached_tokens?: number
+  /** `total_tokens - cached_tokens`; absent in older responses. */
+  uncached_tokens?: number
   share: number
   growth_pct: number
   /** Number of distinct models from this vendor with traffic. */

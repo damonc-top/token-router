@@ -31,26 +31,30 @@ type RankingsResponse struct {
 }
 
 type RankedModel struct {
-	Rank         int     `json:"rank"`
-	PreviousRank *int    `json:"previous_rank,omitempty"`
-	ModelName    string  `json:"model_name"`
-	Vendor       string  `json:"vendor"`
-	VendorIcon   string  `json:"vendor_icon,omitempty"`
-	Category     string  `json:"category"`
-	TotalTokens  int64   `json:"total_tokens"`
-	Share        float64 `json:"share"`
-	GrowthPct    float64 `json:"growth_pct"`
+	Rank           int     `json:"rank"`
+	PreviousRank   *int    `json:"previous_rank,omitempty"`
+	ModelName      string  `json:"model_name"`
+	Vendor         string  `json:"vendor"`
+	VendorIcon     string  `json:"vendor_icon,omitempty"`
+	Category       string  `json:"category"`
+	TotalTokens    int64   `json:"total_tokens"` // 含缓存的输入+输出总量
+	CachedTokens   int64   `json:"cached_tokens"`
+	UncachedTokens int64   `json:"uncached_tokens"`
+	Share          float64 `json:"share"`
+	GrowthPct      float64 `json:"growth_pct"`
 }
 
 type RankedVendor struct {
-	Rank        int     `json:"rank"`
-	Vendor      string  `json:"vendor"`
-	VendorIcon  string  `json:"vendor_icon,omitempty"`
-	TotalTokens int64   `json:"total_tokens"`
-	Share       float64 `json:"share"`
-	GrowthPct   float64 `json:"growth_pct"`
-	ModelsCount int     `json:"models_count"`
-	TopModel    string  `json:"top_model"`
+	Rank           int     `json:"rank"`
+	Vendor         string  `json:"vendor"`
+	VendorIcon     string  `json:"vendor_icon,omitempty"`
+	TotalTokens    int64   `json:"total_tokens"` // 含缓存的输入+输出总量
+	CachedTokens   int64   `json:"cached_tokens"`
+	UncachedTokens int64   `json:"uncached_tokens"`
+	Share          float64 `json:"share"`
+	GrowthPct      float64 `json:"growth_pct"`
+	ModelsCount    int     `json:"models_count"`
+	TopModel       string  `json:"top_model"`
 }
 
 type RankingMover struct {
@@ -124,6 +128,7 @@ type vendorAggregate struct {
 	name           string
 	icon           string
 	totalTokens    int64
+	cachedTokens   int64
 	previousTokens int64
 	models         map[string]struct{}
 	topModel       string
@@ -274,16 +279,19 @@ func buildRankedModels(totals []model.RankingQuotaTotal, totalTokens int64, prev
 		if showGrowth {
 			growth = rankingGrowthPct(item.TotalTokens, previousTokens[item.ModelName])
 		}
+		cachedTokens, uncachedTokens := splitRankingTokens(item.TotalTokens, item.CachedTokens)
 		rows = append(rows, RankedModel{
-			Rank:         idx + 1,
-			PreviousRank: previousRank,
-			ModelName:    item.ModelName,
-			Vendor:       modelMeta.vendor,
-			VendorIcon:   modelMeta.vendorIcon,
-			Category:     "all",
-			TotalTokens:  item.TotalTokens,
-			Share:        rankingShare(item.TotalTokens, totalTokens),
-			GrowthPct:    growth,
+			Rank:           idx + 1,
+			PreviousRank:   previousRank,
+			ModelName:      item.ModelName,
+			Vendor:         modelMeta.vendor,
+			VendorIcon:     modelMeta.vendorIcon,
+			Category:       "all",
+			TotalTokens:    item.TotalTokens,
+			CachedTokens:   cachedTokens,
+			UncachedTokens: uncachedTokens,
+			Share:          rankingShare(item.TotalTokens, totalTokens),
+			GrowthPct:      growth,
 		})
 	}
 	return rows
@@ -295,6 +303,7 @@ func buildRankedVendors(currentTotals []model.RankingQuotaTotal, previousTotals 
 		modelMeta := modelMeta(item.ModelName, meta)
 		agg := ensureVendorAggregate(aggregates, modelMeta)
 		agg.totalTokens += item.TotalTokens
+		agg.cachedTokens += item.CachedTokens
 		agg.models[item.ModelName] = struct{}{}
 		if item.TotalTokens > agg.topModelTokens {
 			agg.topModel = item.ModelName
@@ -316,14 +325,17 @@ func buildRankedVendors(currentTotals []model.RankingQuotaTotal, previousTotals 
 		if showGrowth {
 			growth = rankingGrowthPct(agg.totalTokens, agg.previousTokens)
 		}
+		cachedTokens, uncachedTokens := splitRankingTokens(agg.totalTokens, agg.cachedTokens)
 		rows = append(rows, RankedVendor{
-			Vendor:      agg.name,
-			VendorIcon:  agg.icon,
-			TotalTokens: agg.totalTokens,
-			Share:       rankingShare(agg.totalTokens, totalTokens),
-			GrowthPct:   growth,
-			ModelsCount: len(agg.models),
-			TopModel:    agg.topModel,
+			Vendor:         agg.name,
+			VendorIcon:     agg.icon,
+			TotalTokens:    agg.totalTokens,
+			CachedTokens:   cachedTokens,
+			UncachedTokens: uncachedTokens,
+			Share:          rankingShare(agg.totalTokens, totalTokens),
+			GrowthPct:      growth,
+			ModelsCount:    len(agg.models),
+			TopModel:       agg.topModel,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool {
@@ -551,6 +563,11 @@ func sumRankingTokens(totals []model.RankingQuotaTotal) int64 {
 		total += item.TotalTokens
 	}
 	return total
+}
+
+func splitRankingTokens(total, cached int64) (cachedOut, uncachedOut int64) {
+	cachedOut = min(max(cached, 0), max(total, 0))
+	return cachedOut, max(total, 0) - cachedOut
 }
 
 func rankingShare(value int64, total int64) float64 {

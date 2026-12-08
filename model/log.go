@@ -326,6 +326,7 @@ type RecordConsumeLogParams struct {
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
 	CompletionTokens int               `json:"completion_tokens"`
+	TotalTokens      int64             `json:"total_tokens"`
 	ModelName        string            `json:"model_name"`
 	TokenName        string            `json:"token_name"`
 	Quota            int               `json:"quota"`
@@ -404,6 +405,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			Quota:               params.Quota,
 			CreatedAt:           createdAt,
 			TokenUsed:           params.PromptTokens + params.CompletionTokens,
+			TotalTokens:         params.TotalTokens,
 			CacheReadTokens:     int64(cacheReadTokens),
 			CacheCreationTokens: int64(cacheCreationTokens),
 			UseGroup:            params.Group,

@@ -20,10 +20,10 @@ import { useTranslation } from 'react-i18next'
 
 import { getLobeIcon } from '@/lib/lobe-icon'
 
-import { formatTokens } from '../lib/format'
 import type { ModelRanking } from '../types'
 import { ModelLink, VendorLink } from './entity-links'
 import { GrowthText } from './growth-text'
+import { TokenTotal } from './token-total'
 
 type ModelLeaderboardProps = {
   rows: ModelRanking[]
@@ -117,7 +117,11 @@ function ModelList(props: {
                   : 'text-foreground font-mono text-sm font-semibold tabular-nums'
               }
             >
-              {formatTokens(row.total_tokens)}
+              <TokenTotal
+                total={row.total_tokens}
+                cached={row.cached_tokens}
+                uncached={row.uncached_tokens}
+              />
               {!compact && (
                 <>
                   {' '}

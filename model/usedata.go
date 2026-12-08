@@ -22,6 +22,7 @@ type QuotaData struct {
 	ChannelID           int    `json:"channel_id" gorm:"index;default:0"`
 	NodeName            string `json:"node_name" gorm:"index;size:64;default:''"`
 	TokenUsed           int    `json:"token_used" gorm:"default:0"`
+	TotalTokens         int64  `json:"total_tokens" gorm:"default:0"`
 	Count               int    `json:"count" gorm:"default:0"`
 	Quota               int    `json:"quota" gorm:"default:0"`
 	CacheReadTokens     int64  `json:"cache_read_tokens" gorm:"default:0"`
@@ -35,6 +36,7 @@ type QuotaDataLogParams struct {
 	Quota               int
 	CreatedAt           int64
 	TokenUsed           int
+	TotalTokens         int64
 	CacheReadTokens     int64
 	CacheCreationTokens int64
 	UseGroup            string
@@ -75,6 +77,7 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		cachedQuotaData.Count += count
 		cachedQuotaData.Quota += quota
 		cachedQuotaData.TokenUsed += tokenUsed
+		cachedQuotaData.TotalTokens += quotaData.TotalTokens
 		cachedQuotaData.CacheReadTokens += quotaData.CacheReadTokens
 		cachedQuotaData.CacheCreationTokens += quotaData.CacheCreationTokens
 		quotaData = cachedQuotaData
@@ -85,6 +88,10 @@ func logQuotaDataCache(quotaData *QuotaData) {
 func LogQuotaData(params QuotaDataLogParams) {
 	// 只精确到小时
 	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
+	totalTokens := max(params.TotalTokens, 0)
+	if totalTokens == 0 {
+		totalTokens = int64(params.TokenUsed) // 非文本路径/旧调用兜底
+	}
 	quotaData := &QuotaData{
 		UserID:              params.UserID,
 		Username:            params.Username,
@@ -97,6 +104,7 @@ func LogQuotaData(params QuotaDataLogParams) {
 		Count:               1,
 		Quota:               params.Quota,
 		TokenUsed:           params.TokenUsed,
+		TotalTokens:         totalTokens,
 		CacheReadTokens:     max(0, params.CacheReadTokens),
 		CacheCreationTokens: max(0, params.CacheCreationTokens),
 	}
@@ -145,6 +153,7 @@ func increaseQuotaData(quotaData *QuotaData) {
 			"count":                 gorm.Expr("count + ?", quotaData.Count),
 			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
 			"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
+			"total_tokens":          gorm.Expr("total_tokens + ?", quotaData.TotalTokens),
 			"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
 			"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
 		}).Error

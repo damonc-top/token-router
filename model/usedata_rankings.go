@@ -7,9 +7,17 @@ import (
 	"gorm.io/gorm"
 )
 
+// rankingTotalExpr is the absolute cache-inclusive token total. New rows
+// record it directly. Historical rows stored token_used without the cache
+// columns, so the absolute total is their sum, matching the dashboard's
+// "total tokens + cache read + cache write".
+const rankingTotalExpr = "CASE WHEN total_tokens > 0 THEN total_tokens " +
+	"ELSE token_used + cache_read_tokens + cache_creation_tokens END"
+
 type RankingQuotaTotal struct {
-	ModelName   string `json:"model_name"`
-	TotalTokens int64  `json:"total_tokens"`
+	ModelName    string `json:"model_name"`
+	TotalTokens  int64  `json:"total_tokens"`
+	CachedTokens int64  `json:"cached_tokens"`
 }
 
 type RankingQuotaBucket struct {
@@ -21,10 +29,13 @@ type RankingQuotaBucket struct {
 func GetRankingQuotaTotals(startTime int64, endTime int64) ([]RankingQuotaTotal, error) {
 	var rows []RankingQuotaTotal
 	query := DB.Table("quota_data").
-		Select("model_name, sum(token_used) as total_tokens").
+		Select(fmt.Sprintf(
+			"model_name, sum(%s) as total_tokens, "+
+				"sum(cache_read_tokens + cache_creation_tokens) as cached_tokens",
+			rankingTotalExpr)).
 		Where("model_name <> ''").
 		Group("model_name").
-		Having("sum(token_used) > 0").
+		Having(fmt.Sprintf("sum(%s) > 0", rankingTotalExpr)).
 		Order("total_tokens DESC")
 	query = applyRankingQuotaTimeRange(query, startTime, endTime)
 	err := query.Find(&rows).Error
@@ -57,10 +68,10 @@ func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64) ([
 	bucketExpr := rankingBucketExpr(bucketSize)
 	var rows []RankingQuotaBucket
 	query := DB.Table("quota_data").
-		Select(fmt.Sprintf("model_name, %s as bucket, sum(token_used) as tokens", bucketExpr)).
+		Select(fmt.Sprintf("model_name, %s as bucket, sum(%s) as tokens", bucketExpr, rankingTotalExpr)).
 		Where("model_name <> ''").
 		Group(fmt.Sprintf("model_name, %s", bucketExpr)).
-		Having("sum(token_used) > 0").
+		Having(fmt.Sprintf("sum(%s) > 0", rankingTotalExpr)).
 		Order("bucket ASC")
 	query = applyRankingQuotaTimeRange(query, startTime, endTime)
 	err := query.Find(&rows).Error
