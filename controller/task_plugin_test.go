@@ -612,6 +612,7 @@ export function parseBalance() { return {unlimited: true}; }
 		Success bool `json:"success"`
 		Data    []struct {
 			Key                string                 `json:"key"`
+			Models             []string               `json:"models"`
 			ChannelConfig      json.RawMessage        `json:"channelConfig"`
 			KeyHint            jsplugin.LocalizedText `json:"keyHint"`
 			CheckKey           bool                   `json:"checkKey"`
@@ -627,6 +628,8 @@ export function parseBalance() { return {unlimited: true}; }
 		switch option.Key {
 		case "caps-full":
 			found++
+			require.NotNil(t, option.Models, "provider-only plugin options must carry an empty models array, not null")
+			assert.Empty(t, option.Models)
 			assert.JSONEq(t, `{"type":"object","properties":{"region":{"type":"string","title":{"en":"Region"},"default":"us"}}}`, string(option.ChannelConfig))
 			assert.Equal(t, jsplugin.LocalizedText{"en": "AccessKey|SecretKey"}, option.KeyHint)
 			assert.True(t, option.CheckKey)
@@ -635,6 +638,8 @@ export function parseBalance() { return {unlimited: true}; }
 			assert.True(t, option.ResponsesWebsocket)
 		case "caps-bare":
 			found++
+			require.NotNil(t, option.Models, "provider-only plugin options must carry an empty models array, not null")
+			assert.Empty(t, option.Models)
 			assert.Equal(t, "null", string(option.ChannelConfig))
 			assert.Nil(t, option.KeyHint)
 			assert.False(t, option.CheckKey)

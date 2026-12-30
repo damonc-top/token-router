@@ -1,11 +1,14 @@
 package plugins
 
 import (
+	"context"
+	"encoding/base64"
 	"io/fs"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -14,6 +17,9 @@ import (
 )
 
 var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "vertex-ai", "vidu", "xai"}
+
+// The built-in provider-only plugins, bound to type-61 channels.
+var providerPluginKeys = []string{"seaharness"}
 
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{
@@ -163,8 +169,9 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 	}
 	// Every other directory holds a request processing plugin, which has no
 	// task part. Vtrix is a task plugin kept out of expectedKeys because it
-	// does not declare the openai_responses protocol.
-	allKeys := slices.Concat(expectedKeys, []string{"vtrix"}, slices.Collect(maps.Keys(requestPluginHooks)))
+	// does not declare the openai_responses protocol. Seaharness is a
+	// provider-only plugin.
+	allKeys := slices.Concat(expectedKeys, providerPluginKeys, []string{"vtrix"}, slices.Collect(maps.Keys(requestPluginHooks)))
 	slices.Sort(allKeys)
 	assert.Equal(t, allKeys, actualKeys)
 
@@ -209,6 +216,207 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuiltInSeaHarnessProviderContract(t *testing.T) {
+	generation := jsplugin.DefaultRegistry.Generation()
+	require.NotNil(t, generation)
+	_, found := generation.Get("seaharness")
+	require.True(t, found, "factory plugin was excluded from the active generation")
+
+	source, err := Source("seaharness")
+	require.NoError(t, err)
+	plugin, err := jsplugin.NewRegistry().RegisterFactory(source, jsplugin.Options{Key: "seaharness"})
+	require.NoError(t, err)
+
+	assert.Equal(t, "seaharness", plugin.Meta.Key)
+	assert.Equal(t, "SeaHarness", plugin.Meta.Name)
+	assert.Equal(t, "SeaHarness", plugin.Meta.NameI18n["zh"])
+	assert.True(t, plugin.Meta.HasProviderPart())
+	assert.False(t, plugin.Meta.HasTaskPart())
+	assert.Empty(t, plugin.Meta.Models)
+	assert.Equal(t, "https://api-gateway.seaharness.ai", plugin.Meta.BaseURL)
+	assert.ElementsMatch(t, []string{"127.0.0.1:18787", "host.docker.internal:18787"}, plugin.Meta.AllowedHosts)
+
+	for _, hook := range []string{"login", "refresh", "signRequest", "credentialRejected", "convertResponse"} {
+		assert.True(t, plugin.HasProviderHook(hook), hook)
+	}
+	for _, hook := range []string{"buildSubmitRequest", "convertRequest", "convertStreamEvent"} {
+		assert.False(t, plugin.Engine.HasExport(hook), hook)
+	}
+
+	schema := string(plugin.Meta.ChannelConfigSchemaJSON())
+	assert.Contains(t, schema, `"brokerUrl"`)
+	assert.Contains(t, schema, `"brokerToken"`)
+	assert.JSONEq(t, `{"brokerUrl":"http://127.0.0.1:18787"}`, string(plugin.ChannelConfigFor(nil)))
+
+	expectedRoutes := []struct {
+		incoming, upstream, converter string
+		passThrough                   bool
+	}{
+		{"/v1/messages", "/v1/runtime/llm/v1/messages", "", true},
+		{"/v1/messages/count_tokens", "/v1/runtime/llm/v1/messages/count_tokens", "", true},
+		{"/v1/responses", "/v1/runtime/llm/v1/responses", "", true},
+		{"/v1/responses/compact", "/v1/runtime/llm/v1/responses/compact", "", true},
+		{"/v1/chat/completions", "/v1/runtime/llm/v1/responses", "openai_chat_completions_to_openai_responses", false},
+		{"/v1beta/models/{model}:generateContent", "/v1/runtime/llm/v1/responses", "gemini_generate_content_to_openai_responses", false},
+		{"/v1/models", "/v1/runtime/models?limit=100", "plugin", false},
+	}
+	require.Len(t, plugin.Meta.Relay, len(expectedRoutes))
+	for index, expected := range expectedRoutes {
+		route := plugin.Meta.Relay[index]
+		assert.Equal(t, expected.incoming, route.IncomingPath, index)
+		assert.Equal(t, expected.upstream, route.UpstreamPath, index)
+		assert.Equal(t, expected.converter, route.Converter, index)
+		assert.Equal(t, expected.passThrough, route.PassThroughBodyEnabled, index)
+	}
+
+	t.Run("signRequest adds the harness header per upstream path", func(t *testing.T) {
+		for _, tc := range []struct{ path, harness string }{
+			{"/v1/runtime/llm/v1/messages", "claude"},
+			{"/v1/runtime/llm/v1/messages/count_tokens", "claude"},
+			{"/v1/runtime/llm/v1/responses", "codex"},
+			{"/v1/runtime/llm/v1/responses/compact", "codex"},
+			{"/v1/runtime/llm/v1/chat/completions", "dsh"},
+			{"/v1/runtime/models", ""},
+		} {
+			signed, err := plugin.CallSignRequest(t.Context(), jsplugin.CredentialContext{BaseURL: "https://api-gateway.seaharness.ai"}, "POST", "https://api-gateway.seaharness.ai"+tc.path, nil, "")
+			require.NoError(t, err, tc.path)
+			assert.Equal(t, tc.harness, signed.Headers["x-harness-id"], tc.path)
+			assert.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, signed.Headers["Idempotency-Key"], tc.path)
+		}
+	})
+
+	t.Run("credentialRejected refreshes only organization and session errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			status int
+			body   string
+			want   bool
+		}{
+			{403, `{"code":"organization_required"}`, true},
+			{403, `{"code":"organization_invalid"}`, true},
+			{440, `{"code":"organization_not_found"}`, true},
+			{440, `{"code":"session_not_found"}`, true},
+			{403, `{"error":{"code":"organization_required"}}`, true},
+			{403, `{"error":{"code":"session_not_found"}}`, true},
+			{403, `{"code":"runtime_model_forbidden"}`, false},
+			{403, `{"error":{"code":"runtime_model_forbidden"}}`, false},
+			{401, `{"code":"session_not_found"}`, false},
+		} {
+			rejected, err := plugin.CallCredentialRejected(t.Context(), jsplugin.HookContext{BaseURL: "https://api-gateway.seaharness.ai"}, tc.status, nil, tc.body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rejected, tc.body)
+		}
+	})
+
+	t.Run("model catalog filters llm entries across pages", func(t *testing.T) {
+		hookCtx := jsplugin.HookContext{BaseURL: "https://api-gateway.seaharness.ai", Path: "/v1/models"}
+		first, upstreamErr, err := plugin.CallConvertResponse(t.Context(), hookCtx, 200, map[string]string{"Content-Type": "application/json"}, []byte(`{
+			"items": [
+				{"key": "gpt-5", "category": "llm", "display_name": "GPT-5"},
+				{"key": "flux-image", "category": "multimodel", "display_name": "FLUX"},
+				{"key": "claude-4", "category": "llm", "display_name": "Claude 4"}
+			],
+			"next_cursor": "next page"
+		}`))
+		require.NoError(t, err)
+		require.Nil(t, upstreamErr)
+		require.NotNil(t, first.Next)
+		assert.Equal(t, "GET", first.Next.Method)
+		assert.Equal(t, "/v1/runtime/models?limit=100&cursor=next%20page", first.Next.Path)
+		assert.JSONEq(t, `{"ids":["gpt-5","claude-4"]}`, string(first.State))
+
+		hookCtx.State = first.State
+		last, upstreamErr, err := plugin.CallConvertResponse(t.Context(), hookCtx, 200, map[string]string{"Content-Type": "application/json"}, []byte(`{
+			"items": [
+				{"key": "qwen-3", "category": "llm"},
+				{"key": "gpt-5", "category": "llm"}
+			],
+			"next_cursor": null
+		}`))
+		require.NoError(t, err)
+		require.Nil(t, upstreamErr)
+		assert.Nil(t, last.Next)
+		assert.JSONEq(t, `{"object":"list","data":[{"id":"gpt-5","object":"model"},{"id":"claude-4","object":"model"},{"id":"qwen-3","object":"model"}]}`, string(last.Body))
+	})
+
+	t.Run("login fields validate the pasted JWT", func(t *testing.T) {
+		expiry := time.Now().Add(time.Hour).Unix()
+		claims, err := common.Marshal(map[string]any{
+			"exp":            expiry,
+			"sub":            "acct-1",
+			"application_id": "app-1",
+			"email":          "user@example.com",
+		})
+		require.NoError(t, err)
+		token := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(claims) + ".sig"
+		step, err := plugin.CallLogin(t.Context(), "https://api-gateway.seaharness.ai", jsplugin.LoginContext{}, nil, map[string]any{
+			"fields": map[string]any{"accessToken": token, "organizationId": "org-1"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, step.Type)
+		require.NotNil(t, step.Result)
+		assert.JSONEq(t, `{"account_id":"acct-1","application_id":"app-1"}`, string(step.Result.Credential))
+		assert.Equal(t, "Bearer "+token, step.Result.Headers["Authorization"])
+		assert.Equal(t, "org-1", step.Result.Headers["x-organization-id"])
+		assert.EqualValues(t, expiry, step.Result.ExpiresAt)
+		assert.Equal(t, "acct-1", step.Result.AccountID)
+		assert.Equal(t, "user@example.com", step.Result.Label)
+
+		for name, tc := range map[string]struct{ token, message string }{
+			"expired": {
+				token:   "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":1,"sub":"acct-1","application_id":"app-1"}`)) + ".sig",
+				message: "expired",
+			},
+			"not a JWT": {token: "not-a-jwt", message: "not a valid JWT"},
+			"no subject": {
+				token:   "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":4102444800,"application_id":"app-1"}`)) + ".sig",
+				message: "no subject",
+			},
+			"no application": {
+				token:   "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":4102444800,"sub":"acct-1"}`)) + ".sig",
+				message: "no application_id",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := plugin.CallLogin(t.Context(), "https://api-gateway.seaharness.ai", jsplugin.LoginContext{}, nil, map[string]any{
+					"fields": map[string]any{"accessToken": tc.token, "organizationId": "org-1"},
+				})
+				require.ErrorContains(t, err, tc.message)
+			})
+		}
+	})
+
+	t.Run("broker credential accepts empty account and application ids", func(t *testing.T) {
+		ctx := jsplugin.WithFetcher(t.Context(), func(_ context.Context, request jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+			assert.Equal(t, "http://127.0.0.1:18787/credential", request.URL)
+			return jsplugin.FetchResponse{
+				Status:  200,
+				Headers: map[string]string{"Content-Type": "application/json"},
+				Body:    []byte(`{"access_token":"token","expires_at":4102444800,"account_id":"","organization_id":"org-1","application_id":"","label":"","refreshed":false}`),
+			}, nil
+		})
+		step, err := plugin.CallLogin(ctx, "https://api-gateway.seaharness.ai", jsplugin.LoginContext{}, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, step.Type)
+		require.NotNil(t, step.Result)
+		assert.JSONEq(t, `{}`, string(step.Result.Credential))
+		assert.Equal(t, "Bearer token", step.Result.Headers["Authorization"])
+		assert.Equal(t, "org-1", step.Result.Headers["x-organization-id"])
+		assert.EqualValues(t, 4102444800, step.Result.ExpiresAt)
+		assert.Empty(t, step.Result.AccountID)
+	})
+
+	t.Run("broker credential rejects an empty organization", func(t *testing.T) {
+		body := []byte(`{"access_token":"token","expires_at":4102444800,"account_id":"acct-1","organization_id":"","application_id":"app-1","label":"user@example.com","refreshed":false}`)
+		fetcher := func(_ context.Context, _ jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+			return jsplugin.FetchResponse{Status: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: body}, nil
+		}
+		_, err := plugin.CallLogin(jsplugin.WithFetcher(t.Context(), fetcher), "https://api-gateway.seaharness.ai", jsplugin.LoginContext{}, nil, nil)
+		require.ErrorContains(t, err, "Token broker returned no organization")
+		_, err = plugin.CallRefresh(jsplugin.WithFetcher(t.Context(), fetcher), jsplugin.CredentialContext{BaseURL: "https://api-gateway.seaharness.ai"})
+		require.ErrorContains(t, err, "Token broker returned no organization")
+	})
 }
 
 func TestBuiltInRequestPluginsExportTheirStageHooks(t *testing.T) {
